@@ -21,6 +21,11 @@ public class MainForm : Form
             using var dlg = new BulkResizeDialog();
             dlg.ShowDialog(this);
         }));
+        bulkMenu.DropDownItems.Add(new ToolStripMenuItem("Re&name...", null, (_, _) =>
+        {
+            using var dlg = new BulkRenameDialog();
+            dlg.ShowDialog(this);
+        }));
 
         menu.Items.Add(fileMenu);
         menu.Items.Add(bulkMenu);
