@@ -1,6 +1,19 @@
 # GraphicsShop
 
-GraphicsShop is a multi-purpose graphics editing tool for Windows. It currently offers two bulk tools for working with whole folders of files at once, found under the **Bulk** menu.
+GraphicsShop is a multi-purpose graphics editing tool for Windows. It can splice two videos into one, and has two bulk tools for working with whole folders of files at once, found under the **Bulk** menu.
+
+## Video Splice
+
+Joins two videos end to end into one.
+
+1. Use **File → Open Video...** twice, once for each video. They appear side by side as thumbnails, each with its own **Play/Pause** and **Remove** buttons.
+2. Click the **Splice** icon on the left. The left video plays first, then the right one. The two are replaced by the single spliced video, which you can play straight away.
+3. Use **File → Save Video As...** to keep the result as an MP4.
+
+- The original videos are not changed.
+- The result uses the first video's frame size and rate (up to 3840 pixels on the longer side). A second video of a different shape is fitted inside that frame with black bars.
+- To add another video to the end, open it after splicing and click **Splice** again.
+- Which formats open depends on the codecs installed in Windows. MP4 (H.264) works on standard editions; some HEVC, MKV or older AVI files may need an extra codec.
 
 ## Bulk Resize
 
@@ -37,7 +50,7 @@ Choose a folder, enter a base name and a start number, then click **Go**. After 
 
 ## Requirements
 
-- Windows
+- Windows 10 version 2004 or later, or Windows 11 (N editions need the Media Feature Pack for video)
 - [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0) to build and run
 
 ## Building and running

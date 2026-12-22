@@ -15,6 +15,7 @@ public class BulkResizeDialog : Form
     public BulkResizeDialog()
     {
         // Sizes below are in 96-DPI pixels; scale them on high-DPI displays.
+        SuspendLayout(); // scaling is applied to the finished window by ResumeLayout below
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
         Text = "Bulk Resize";
@@ -29,6 +30,7 @@ public class BulkResizeDialog : Form
 
         var layout = new TableLayoutPanel
         {
+            Size = ClientSize, // without a real starting size, the fields get squashed before docking applies
             Dock = DockStyle.Fill,
             Padding = new Padding(10),
             ColumnCount = 3,
@@ -78,6 +80,9 @@ public class BulkResizeDialog : Form
         {
             if (_running) e.Cancel = true; // don't close mid-run
         };
+
+        ResumeLayout(false);
+        PerformLayout();
     }
 
     private static Label MakeLabel(string text) =>
