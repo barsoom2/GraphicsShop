@@ -1,18 +1,32 @@
 # GraphicsShop
 
-GraphicsShop is a multi-purpose graphics editing tool for Windows. It can splice two videos into one, and has two bulk tools for working with whole folders of files at once, found under the **Bulk** menu.
+GraphicsShop is a multi-purpose graphics editing tool for Windows. It can split and splice videos, and has two bulk tools for working with whole folders of files at once, found under the **Bulk** menu.
 
-## Video Splice
+## Video Split and Splice
 
-Joins two videos end to end into one.
+Cuts videos into pieces and joins videos end to end.
 
-1. Use **File → Open Video...** twice, once for each video. They appear side by side as thumbnails, each with its own **Play/Pause** and **Remove** buttons.
-2. Click the **Splice** icon on the left. The left video plays first, then the right one. The two are replaced by the single spliced video, which you can play straight away.
-3. Use **File → Save Video As...** to keep the result as an MP4.
+Open each video with **File → Open Video...**. Up to 8 appear as thumbnails, in two rows of four. Click a thumbnail to load it into the player underneath, or its **×** to remove it.
 
+**Renaming:** double-click a thumbnail's name, press **F2**, or right-click and choose **Rename**. Press **Enter** to keep the new name or **Esc** to cancel. This doesn't rename the file on disk.
+
+**Playing:** use **Play/Pause**, and click or drag on the timeline to move through the video. The timeline has a line for every second; on videos too long for that to be readable (a few minutes or more), the lines are spaced further apart.
+
+**Splitting:** pause where you want to cut and click **Split**. The video is replaced by two thumbnails named after the cut: splitting `beach` at 0:03 gives `beach to 0:03` and `beach from 0:03`.
+
+**Splicing:** tick the box in the corner of two thumbnails, then click the **Splice** icon on the left. The boxes show **1** and **2**, the order the videos will play in, which is the order you ticked them. The result is added as a new thumbnail and the two originals stay. Splice again to join more.
+
+**Splice & blur** does the same, but the picture blurs over the last half second before the join and clears over the half second after it.
+
+**Fading:** click **Fade** under the player to make the video there fade to black over its last second. Click it again (**Remove fade**) to undo it. The sound isn't faded.
+
+**Titles:** pause where you want text to appear and choose **Overlays → Text**. A one-second title is added to the title track, the line under the timeline. Click it there to change its text, font, size and timing, or to remove it. Titles start very large, shrink to their chosen size over the **Shrinks over** time, then stay at that size for the **Stay for** time. They follow the video through splits and splices, and size is relative to the picture, so a title looks the same on any video.
+
+**Saving:** **File → Save Video As...** saves the video in the player as an MP4. Splits, splices, effects and titles are only turned into a real video at this point, so they are instant until then, but the files they came from must stay where they are.
+
+- Blurs, fades and titles make saving take longer. How much depends on the picture size and how long they last, not on the length of the video.
 - The original videos are not changed.
-- The result uses the first video's frame size and rate (up to 3840 pixels on the longer side). A second video of a different shape is fitted inside that frame with black bars.
-- To add another video to the end, open it after splicing and click **Splice** again.
+- A saved splice uses the first video's frame size and rate (up to 3840 pixels on the longer side). Videos of a different shape are fitted inside that frame with black bars.
 - Which formats open depends on the codecs installed in Windows. MP4 (H.264) works on standard editions; some HEVC, MKV or older AVI files may need an extra codec.
 
 ## Bulk Resize

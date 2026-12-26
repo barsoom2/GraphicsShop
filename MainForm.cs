@@ -4,21 +4,31 @@ namespace GraphicsShop;
 
 public class MainForm : Form
 {
+    private const int ThumbnailColumns = 4;
+    private const int ThumbnailRows = 2;
+    private const int MaxClips = ThumbnailColumns * ThumbnailRows;
     private const string VideoFilter =
         "Video files|*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.3gp;*.mts;*.m2ts|All files|*.*";
 
     private readonly ToolStripMenuItem _openItem;
     private readonly ToolStripMenuItem _saveItem;
+    private readonly ToolStripMenuItem _textItem;
     private readonly Panel _tools;
     private readonly Button _spliceButton;
-    private readonly TableLayoutPanel _videoArea;
+    private readonly Button _spliceBlurButton;
+    private readonly Panel _workArea;
+    private readonly TableLayoutPanel _thumbnailGrid;
+    private readonly VideoPlayer _player;
     private readonly StatusStrip _statusBar;
     private readonly ToolStripStatusLabel _status = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
     private readonly ToolStripProgressBar _progress = new() { Visible = false, Width = 200 };
 
-    private readonly List<VideoPane> _videos = new(); // at most two
+    private readonly List<ClipThumbnail> _thumbnails = new();
+    private readonly List<ClipThumbnail> _ticked = new(); // up to two to splice, in playing order
     private readonly string _tempFolder = Path.Combine(Path.GetTempPath(), "GraphicsShop-" + Guid.NewGuid().ToString("N"));
-    private CancellationTokenSource? _work; // set while splicing or saving
+    private CancellationTokenSource? _work; // set while saving
+    private bool _opening;
+    private bool _unsavedEdits; // clips changed since the last save
     private bool _closeWhenDone;
 
     public MainForm()
@@ -56,33 +66,50 @@ public class MainForm : Form
             dlg.ShowDialog(this);
         }));
 
+        _textItem = new ToolStripMenuItem("&Text", null, (_, _) => AddTitle());
+        var overlaysMenu = new ToolStripMenuItem("&Overlays");
+        overlaysMenu.DropDownItems.Add(_textItem);
+
         menu.Items.Add(fileMenu);
         menu.Items.Add(bulkMenu);
+        menu.Items.Add(overlaysMenu);
 
         int iconSize = LogicalToDeviceUnits(40);
-        _spliceButton = new Button
-        {
-            Text = "Splice",
-            Image = DrawSpliceIcon(iconSize),
-            TextImageRelation = TextImageRelation.ImageAboveText,
-            FlatStyle = FlatStyle.Flat,
-            Dock = DockStyle.Top,
-            Height = 76,
-        };
-        _spliceButton.FlatAppearance.BorderSize = 0;
-        _spliceButton.Click += async (_, _) => await SpliceAsync();
-        _tools = new Panel { Dock = DockStyle.Left, Width = 76, Padding = new Padding(4) };
+        _spliceButton = MakeToolButton("Splice", DrawSpliceIcon(iconSize, blurred: false), () => SpliceTicked(blur: false));
+        _spliceBlurButton = MakeToolButton("Splice && blur", DrawSpliceIcon(iconSize, blurred: true), () => SpliceTicked(blur: true));
+        _tools = new Panel { Dock = DockStyle.Left, Width = 100, Padding = new Padding(4) };
+        _tools.Controls.Add(_spliceBlurButton); // docked last, so it goes below
         _tools.Controls.Add(_spliceButton);
 
-        _videoArea = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 1, Padding = new Padding(12) };
-        _videoArea.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        _thumbnailGrid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 220,
+            ColumnCount = ThumbnailColumns,
+            RowCount = ThumbnailRows,
+        };
+        for (int i = 0; i < ThumbnailColumns; i++)
+            _thumbnailGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / ThumbnailColumns));
+        for (int i = 0; i < ThumbnailRows; i++)
+            _thumbnailGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / ThumbnailRows));
+
+        _player = new VideoPlayer();
+        _player.SplitRequested += (_, time) => SplitClip(time);
+        _player.FadeClicked += (_, _) => ToggleFade();
+        _player.TitleClicked += (_, title) => EditTitle(title);
+        _player.PlayFailed += (_, _) => BeginInvoke(() =>
+            ShowError("This video can't be played.", "Windows may not have a codec for it."));
+
+        _workArea = new Panel { Dock = DockStyle.Fill, Padding = new Padding(8) };
+        _workArea.Controls.Add(_player);
+        _workArea.Controls.Add(_thumbnailGrid);
 
         _statusBar = new StatusStrip();
         _statusBar.Items.Add(_status);
         _statusBar.Items.Add(_progress);
 
         // Docking runs from the last control added to the first, so the fill area goes in first.
-        Controls.Add(_videoArea);
+        Controls.Add(_workArea);
         Controls.Add(_tools);
         Controls.Add(_statusBar);
         Controls.Add(menu);
@@ -91,14 +118,30 @@ public class MainForm : Form
         FormClosing += OnFormClosing;
         FormClosed += (_, _) =>
         {
-            foreach (var video in _videos) video.Dispose();
+            _player.LoadClip(null); // releases the file so the temporary folder can go
             try { if (Directory.Exists(_tempFolder)) Directory.Delete(_tempFolder, true); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // left for Windows' temp cleanup
         };
 
         ResumeLayout(false);
         PerformLayout();
-        RefreshLayout();
+        RefreshUi();
+    }
+
+    private static Button MakeToolButton(string text, Image icon, Action action)
+    {
+        var button = new Button
+        {
+            Text = text,
+            Image = icon,
+            TextImageRelation = TextImageRelation.ImageAboveText,
+            FlatStyle = FlatStyle.Flat,
+            Dock = DockStyle.Top,
+            Height = 76,
+        };
+        button.FlatAppearance.BorderSize = 0;
+        button.Click += (_, _) => action();
+        return button;
     }
 
     protected override void OnLoad(EventArgs e)
@@ -115,105 +158,194 @@ public class MainForm : Form
 
     private async Task OpenVideoAsync()
     {
-        using var dlg = new OpenFileDialog
-        {
-            Title = _videos.Count == 0 ? "Open the first video" : "Open the second video",
-            Filter = VideoFilter,
-        };
+        using var dlg = new OpenFileDialog { Title = "Open a video", Filter = VideoFilter };
         if (dlg.ShowDialog(this) == DialogResult.OK) await AddVideoAsync(dlg.FileName);
     }
 
     internal async Task AddVideoAsync(string path)
     {
-        if (_videos.Count >= 2 || _work != null) return;
-        _openItem.Enabled = false; // keep a second open from starting while this one loads
+        if (_thumbnails.Count >= MaxClips || _work != null || _opening) return;
+        _opening = true; // keeps other changes from starting while this loads
+        RefreshUi();
+        VideoClip? clip = null;
         try
         {
-            int rotation = await VideoSplicer.GetRotationAsync(path);
-            if (!IsDisposed) AddPane(new VideoPane(path, Path.GetFileName(path), isSpliced: false, rotation));
+            clip = await VideoSplicer.OpenAsync(path);
         }
         catch (Exception ex)
         {
-            ShowError($"Could not open {Path.GetFileName(path)}.", ex.Message);
+            if (!IsDisposed) ShowError($"Could not open {Path.GetFileName(path)}.", ex is IOException or UnauthorizedAccessException
+                ? ex.Message
+                : "The file may be damaged, or in a format that Windows has no codec for.");
         }
-        if (!IsDisposed) RefreshLayout();
+        _opening = false;
+        if (IsDisposed) return;
+        if (clip != null)
+        {
+            InsertClip(_thumbnails.Count, clip);
+            _player.LoadClip(clip);
+        }
+        RefreshUi();
     }
 
-    private void AddPane(VideoPane pane)
+    private void InsertClip(int index, VideoClip clip)
     {
-        pane.RemoveRequested += (_, _) =>
+        var thumbnail = new ClipThumbnail(clip);
+        thumbnail.Click += (_, e) =>
         {
-            if (pane.IsUnsaved && !Confirm("The spliced video hasn't been saved. Remove it anyway?")) return;
-            RemovePane(pane);
-            RefreshLayout();
+            if (e is MouseEventArgs { Button: not MouseButtons.Left } || _player.Clip == clip) return;
+            _player.LoadClip(clip);
+            RefreshUi();
         };
-        pane.LoadFailed += (_, message) => BeginInvoke(() =>
+        thumbnail.TickClicked += (_, _) =>
         {
-            if (!_videos.Contains(pane)) return;
-            if (!pane.IsSpliced)
-            {
-                RemovePane(pane);
-                RefreshLayout();
-            }
-            ShowError($"Could not play {Path.GetFileName(pane.FilePath)}.", message);
-        });
-        _videos.Add(pane);
+            // Two can be ticked at once; ticking a third lets go of the earliest.
+            if (!_ticked.Remove(thumbnail)) _ticked.Add(thumbnail);
+            if (_ticked.Count > 2) _ticked.RemoveAt(0);
+            RefreshUi();
+        };
+        thumbnail.RemoveRequested += (_, _) =>
+        {
+            if (clip.IsSpliced && !clip.IsSaved && !Confirm($"\"{clip.Name}\" hasn't been saved. Remove it anyway?")) return;
+            RemoveClip(thumbnail);
+            RefreshUi();
+        };
+        _thumbnails.Insert(index, thumbnail);
+        _ = LoadThumbnailAsync(thumbnail);
     }
 
-    private void RemovePane(VideoPane pane)
+    private static async Task LoadThumbnailAsync(ClipThumbnail thumbnail)
     {
-        _videos.Remove(pane);
-        _videoArea.Controls.Remove(pane);
-        pane.Dispose();
+        try
+        {
+            var image = await VideoSplicer.GetThumbnailAsync(thumbnail.Clip, 240);
+            if (thumbnail.IsDisposed) image.Dispose();
+            else thumbnail.SetImage(image);
+        }
+        catch (Exception) { } // the clip is still usable, and its name identifies it
     }
 
-    internal async Task SpliceAsync()
+    private void RemoveClip(ClipThumbnail thumbnail)
     {
-        if (_videos.Count != 2 || _work != null) return;
-        var (first, second) = (_videos[0], _videos[1]);
-        first.Pause();
-        second.Pause();
+        if (_player.Clip == thumbnail.Clip) _player.LoadClip(null);
+        _thumbnails.Remove(thumbnail);
+        _ticked.Remove(thumbnail);
+        _thumbnailGrid.Controls.Remove(thumbnail);
+        thumbnail.Dispose();
+    }
 
-        string output = Path.Combine(_tempFolder, Guid.NewGuid().ToString("N") + ".mp4");
-        await RunWorkAsync("Splicing...", "The videos could not be spliced.", async (progress, cancel) =>
-        {
-            Directory.CreateDirectory(_tempFolder);
-            await VideoSplicer.SpliceAsync(first.FilePath, second.FilePath, output, progress, cancel);
-            RemovePane(first);
-            RemovePane(second);
-            AddPane(new VideoPane(output, "Spliced video", isSpliced: true, rotation: 0));
-        });
+    /// <summary>Replaces the clip in the player with its two parts, and empties the player.</summary>
+    private void SplitClip(TimeSpan time)
+    {
+        if (_player.Clip is not { } clip || _thumbnails.Count >= MaxClips || _work != null || _opening) return;
+        int index = _thumbnails.FindIndex(t => t.Clip == clip);
+        var (first, second) = clip.SplitAt(time);
+        RemoveClip(_thumbnails[index]);
+        InsertClip(index, first);
+        InsertClip(index + 1, second);
+        _unsavedEdits = true;
+        RefreshUi();
+    }
+
+    /// <summary>Adds a clip that plays the two ticked ones in turn. They are only encoded when it is saved.</summary>
+    private void SpliceTicked(bool blur)
+    {
+        if (_ticked.Count != 2 || _thumbnails.Count >= MaxClips || _work != null || _opening) return;
+        var spliced = VideoClip.Splice(_ticked[0].Clip, _ticked[1].Clip, blur);
+        _ticked.Clear();
+        InsertClip(_thumbnails.Count, spliced);
+        _player.LoadClip(spliced);
+        _unsavedEdits = true;
+        RefreshUi();
+    }
+
+    /// <summary>Makes the clip in the player end by fading to black, or undoes that.</summary>
+    private void ToggleFade()
+    {
+        if (_player.Clip is not { } clip || _work != null || _opening) return;
+        clip.SetFadeOut(!clip.FadesOut);
+        _player.RefreshClip();
+        _unsavedEdits = true;
+        RefreshUi();
+        _status.Text = clip.FadesOut ? "The end of this video now fades to black." : "The fade has been removed.";
+    }
+
+    /// <summary>Puts a one-second title at the playhead.</summary>
+    private void AddTitle()
+    {
+        if (_player.Clip is not { } clip || _work != null || _opening) return;
+        _player.Pause();
+        var length = clip.Duration < TimeSpan.FromSeconds(1) ? clip.Duration : TimeSpan.FromSeconds(1);
+        var start = _player.Position < clip.Duration - length ? _player.Position : clip.Duration - length;
+        ChangeTitle(clip, null, new TextTitle("Text", "Arial", 150, start, length));
+        _status.Text = "Click the title under the timeline to change its text, font, size and timing.";
+    }
+
+    private void EditTitle(TextTitle title)
+    {
+        if (_player.Clip is not { } clip || _work != null || _opening) return;
+        _player.Pause();
+        using var dlg = new TitleDialog(title, clip.Duration);
+        var answer = dlg.ShowDialog(this);
+        if (answer == DialogResult.OK && dlg.Result != title) ChangeTitle(clip, title, dlg.Result);
+        else if (answer == DialogResult.Abort) ChangeTitle(clip, title, null);
+    }
+
+    private void ChangeTitle(VideoClip clip, TextTitle? old, TextTitle? replacement)
+    {
+        clip.ReplaceTitle(old, replacement);
+        _player.RefreshClip();
+        _unsavedEdits = true;
+        RefreshUi();
     }
 
     private async Task SaveVideoAsync()
     {
-        var spliced = _videos.FirstOrDefault(v => v.IsSpliced);
-        if (spliced == null) return;
+        if (_player.Clip is not { } clip) return;
+        _player.Pause();
         using var dlg = new SaveFileDialog
         {
-            Title = "Save the spliced video",
+            Title = $"Save \"{clip.Name}\"",
             Filter = "MP4 video|*.mp4",
             DefaultExt = "mp4",
-            FileName = "Spliced.mp4",
+            FileName = SuggestFileName(clip),
         };
-        if (dlg.ShowDialog(this) == DialogResult.OK) await SaveToAsync(spliced, dlg.FileName);
+        if (dlg.ShowDialog(this) == DialogResult.OK) await SaveToAsync(clip, dlg.FileName);
     }
 
-    internal async Task SaveToAsync(VideoPane spliced, string path)
+    internal static string SuggestFileName(VideoClip clip) =>
+        string.Join(".", clip.Name.Split(Path.GetInvalidFileNameChars())) + ".mp4";
+
+    internal async Task SaveToAsync(VideoClip clip, string path)
     {
-        await RunWorkAsync("Saving...", "The video could not be saved.", async (_, _) =>
+        // Clips here still need the files they were cut from.
+        if (_thumbnails.SelectMany(t => t.Clip.Segments).Any(s =>
+            string.Equals(Path.GetFullPath(s.FilePath), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase)))
         {
-            await Task.Run(() => File.Copy(spliced.FilePath, path, overwrite: true));
-            spliced.IsUnsaved = false;
+            ShowError("The video could not be saved.", "That file is open in GraphicsShop. Please choose another name.");
+            return;
+        }
+
+        bool saved = false;
+        await RunWorkAsync("Saving...", "The video could not be saved.", async (progress, cancel) =>
+        {
+            // Encode to a temporary file first, so a failure can't damage an existing one.
+            Directory.CreateDirectory(_tempFolder);
+            string temp = Path.Combine(_tempFolder, Guid.NewGuid().ToString("N") + ".mp4");
+            await VideoSplicer.RenderAsync(clip, temp, progress, cancel);
+            await Task.Run(() => File.Move(temp, path, overwrite: true));
+            clip.IsSaved = true;
+            _unsavedEdits = false;
+            saved = true;
         });
-        if (!IsDisposed && !spliced.IsUnsaved) _status.Text = $"Saved to {path}";
+        if (!IsDisposed && saved) _status.Text = $"Saved to {path}";
     }
 
-    /// <summary>Runs a splice or save with the controls locked and progress shown.</summary>
+    /// <summary>Runs a save with the controls locked and progress shown.</summary>
     private async Task RunWorkAsync(string message, string failure, Func<IProgress<double>, CancellationToken, Task> action)
     {
         _work = new CancellationTokenSource();
-        RefreshLayout();
+        RefreshUi();
         _status.Text = message;
         _progress.Value = 0;
         _progress.Visible = true;
@@ -231,7 +363,7 @@ public class MainForm : Form
             _work.Dispose();
             _work = null;
             _progress.Visible = false;
-            RefreshLayout();
+            RefreshUi();
         }
         if (_closeWhenDone)
         {
@@ -250,41 +382,48 @@ public class MainForm : Form
             _status.Text = "Stopping...";
             _work.Cancel();
         }
-        else if (_videos.Any(v => v.IsUnsaved) && !Confirm("The spliced video hasn't been saved. Close anyway?"))
+        else if (_unsavedEdits && _thumbnails.Count > 0
+            && !Confirm("You have changed videos since you last saved. Close anyway?"))
         {
             e.Cancel = true;
         }
     }
 
-    private void RefreshLayout()
+    private void RefreshUi()
     {
-        bool busy = _work != null;
-        _openItem.Enabled = !busy && _videos.Count < 2;
-        _saveItem.Enabled = !busy && _videos.Any(v => v.IsSpliced);
-        _tools.Visible = _videos.Count > 0;
-        _spliceButton.Enabled = !busy && _videos.Count == 2;
-        _videoArea.Enabled = !busy;
+        bool busy = _work != null || _opening;
+        int count = _thumbnails.Count;
+        _openItem.Enabled = !busy && count < MaxClips;
+        _saveItem.Enabled = !busy && _player.Clip != null;
+        _textItem.Enabled = !busy && _player.Clip != null;
+        _tools.Visible = count > 0;
+        _spliceButton.Enabled = _spliceBlurButton.Enabled = !busy && _ticked.Count == 2 && count < MaxClips;
+        _workArea.Enabled = !busy;
+        _workArea.Visible = count > 0;
+        _workArea.BringToFront(); // must be docked last; first showing a panel can change the order
+        _player.CanSplit = count < MaxClips;
 
-        _videoArea.SuspendLayout();
-        _videoArea.ColumnCount = Math.Max(1, _videos.Count);
-        _videoArea.ColumnStyles.Clear();
-        for (int i = 0; i < _videoArea.ColumnCount; i++)
-            _videoArea.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / _videoArea.ColumnCount));
-        for (int i = 0; i < _videos.Count; i++)
+        _thumbnailGrid.SuspendLayout();
+        for (int i = 0; i < count; i++)
         {
-            if (_videos[i].Parent != _videoArea) _videoArea.Controls.Add(_videos[i]);
-            _videoArea.SetCellPosition(_videos[i], new TableLayoutPanelCellPosition(i, 0));
+            if (_thumbnails[i].Parent != _thumbnailGrid) _thumbnailGrid.Controls.Add(_thumbnails[i]);
+            _thumbnailGrid.SetCellPosition(_thumbnails[i], new TableLayoutPanelCellPosition(i % ThumbnailColumns, i / ThumbnailColumns));
+            _thumbnailGrid.Controls.SetChildIndex(_thumbnails[i], i); // tab order
+            _thumbnails[i].Selected = _thumbnails[i].Clip == _player.Clip;
+            _thumbnails[i].SpliceOrder = _ticked.IndexOf(_thumbnails[i]) + 1;
         }
-        _videoArea.ResumeLayout();
+        _thumbnailGrid.ResumeLayout();
 
         if (!busy)
         {
-            _status.Text = _videos.Count switch
+            _status.Text = count switch
             {
                 0 => "Use File > Open Video to open a video.",
-                1 when _videos[0].IsUnsaved => "Spliced. Use File > Save Video As to keep it.",
-                1 => "Open a second video to splice.",
-                _ => "Click Splice to join the videos, left then right.",
+                MaxClips => $"That's the most videos there is room for ({MaxClips}). Remove one to split or splice.",
+                _ when _ticked.Count == 2 => "Click Splice, or Splice & blur, to join the two ticked videos.",
+                _ when _ticked.Count == 1 => "Tick a second video to splice.",
+                _ when _player.Clip == null => "Click a video to play it, or tick two to splice.",
+                _ => "Pause where you want to cut and click Split, or tick two videos to splice.",
             };
         }
     }
@@ -295,8 +434,8 @@ public class MainForm : Form
     private void ShowError(string summary, string detail) =>
         MessageBox.Show(this, $"{summary}\n\n{detail}", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
-    /// <summary>Two pieces of film meeting at a slanted cut.</summary>
-    private static Bitmap DrawSpliceIcon(int size)
+    /// <summary>Two pieces of film meeting at a slanted cut, which the blurred version softens.</summary>
+    private static Bitmap DrawSpliceIcon(int size, bool blurred)
     {
         var icon = new Bitmap(size, size);
         using var g = Graphics.FromImage(icon);
@@ -313,6 +452,20 @@ public class MainForm : Form
             g.FillRectangle(Brushes.White, x + (x == 26f ? 1.5f : 0f), 11, 4, 4);
             g.FillRectangle(Brushes.White, x + shift, 25, 4, 4);
         }
+        if (!blurred) return icon;
+
+        // Blur a copy, and show it through the middle of the sharp one.
+        using var soft = new Bitmap(size, size);
+        using (var s = Graphics.FromImage(soft))
+        {
+            s.Clear(SystemColors.Control);
+            s.DrawImage(icon, 0, 0, size, size);
+        }
+        using var blur = VideoEffects.Blur(soft, size * 0.06);
+        g.ResetTransform();
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.SetClip(new RectangleF(size * 0.27f, 0, size * 0.46f, size));
+        g.DrawImage(blur, new Rectangle(0, 0, size, size));
         return icon;
     }
 }
