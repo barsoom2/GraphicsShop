@@ -42,6 +42,7 @@ public class MainForm : Form
         SuspendLayout(); // scaling is applied to the finished window by ResumeLayout below
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
+        using (var icon = typeof(MainForm).Assembly.GetManifestResourceStream("GraphicsShop.ico")!) Icon = new Icon(icon);
         ClientSize = new Size(1000, 700);
         MinimumSize = new Size(640, 400);
         StartPosition = FormStartPosition.CenterScreen;

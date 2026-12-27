@@ -10,7 +10,13 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>GraphicsShop</RootNamespace>
+    <ApplicationIcon>GraphicsShop.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- For the window; ApplicationIcon only covers the .exe file. -->
+    <EmbeddedResource Include="GraphicsShop.ico" LogicalName="GraphicsShop.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- Enabling WPF drops this from the implicit usings. -->
