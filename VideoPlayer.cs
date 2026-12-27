@@ -110,7 +110,7 @@ public class VideoPlayer : UserControl
         if (Clip == null || _current is not { IsOpen: true }) return;
         if (_position >= Clip.Duration) Seek(TimeSpan.Zero);
         SetPlaying(true);
-        _current.Media.Play();
+        _current.Play();
     }
 
     public void Pause()
@@ -145,7 +145,7 @@ public class VideoPlayer : UserControl
             _current?.Media.Pause();
             _current = view;
             foreach (var other in _views.Values.Where(v => v != view)) other.Hide();
-            if (_playing) view.Media.Play();
+            if (_playing) view.Play();
         }
 
         // Keep the first segment for going back to the start, and get the next one ready.
@@ -166,7 +166,7 @@ public class VideoPlayer : UserControl
         {
             view.Opened();
             if (view != _current) return;
-            if (_playing) view.Media.Play();
+            if (_playing) view.Play();
             UpdateView(_position);
         };
         view.Media.SizeChanged += (_, _) => { if (view == _current) view.ShowEffects(_position); }; // blur depends on size
@@ -271,6 +271,7 @@ public class VideoPlayer : UserControl
                 LoadedBehavior = WpfControls.MediaState.Manual,
                 UnloadedBehavior = WpfControls.MediaState.Manual,
                 ScrubbingEnabled = true, // draws the current frame while paused
+                IsMuted = true, // until it is really played; see Opened
                 Stretch = WpfMedia.Stretch.Uniform,
                 Opacity = 0,
                 // The player ignores the rotation stored in the file, so apply it here.
@@ -320,7 +321,17 @@ public class VideoPlayer : UserControl
         public void Opened()
         {
             IsOpen = true;
+            // The first time that a MediaElement plays, it forgets its position and starts from the
+            // beginning of the file. Get that over with now, so that Play carries on from the right place.
+            Media.Play();
             Media.Position = _target;
+            Media.Pause();
+        }
+
+        public void Play()
+        {
+            Media.IsMuted = false;
+            Media.Play();
         }
     }
 
