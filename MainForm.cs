@@ -7,11 +7,16 @@ public class MainForm : Form
     private const int ThumbnailColumns = 4;
     private const int ThumbnailRows = 2;
     private const int MaxClips = ThumbnailColumns * ThumbnailRows;
+    private const string AppName = "GraphicsShop";
+    private const string ProjectFilter = "GraphicsShop project|*" + ProjectFile.Extension;
     private const string VideoFilter =
         "Video files|*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.3gp;*.mts;*.m2ts|All files|*.*";
 
     private readonly ToolStripMenuItem _openItem;
     private readonly ToolStripMenuItem _saveItem;
+    private readonly ToolStripMenuItem _openProjectItem;
+    private readonly ToolStripMenuItem _saveProjectItem;
+    private readonly ToolStripMenuItem _saveProjectAsItem;
     private readonly ToolStripMenuItem _textItem;
     private readonly Panel _tools;
     private readonly Button _spliceButton;
@@ -28,7 +33,8 @@ public class MainForm : Form
     private readonly string _tempFolder = Path.Combine(Path.GetTempPath(), "GraphicsShop-" + Guid.NewGuid().ToString("N"));
     private CancellationTokenSource? _work; // set while saving
     private bool _opening;
-    private bool _unsavedEdits; // clips changed since the last save
+    private bool _unsavedEdits; // something would be lost by closing
+    private string? _projectPath; // null until the project is first saved
     private bool _closeWhenDone;
 
     public MainForm()
@@ -36,7 +42,6 @@ public class MainForm : Form
         SuspendLayout(); // scaling is applied to the finished window by ResumeLayout below
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
-        Text = "GraphicsShop";
         ClientSize = new Size(1000, 700);
         MinimumSize = new Size(640, 400);
         StartPosition = FormStartPosition.CenterScreen;
@@ -46,11 +51,21 @@ public class MainForm : Form
         _openItem = new ToolStripMenuItem("&Open Video...", null, async (_, _) => await OpenVideoAsync())
         { ShortcutKeys = Keys.Control | Keys.O };
         _saveItem = new ToolStripMenuItem("&Save Video As...", null, async (_, _) => await SaveVideoAsync())
+        { ShortcutKeys = Keys.Control | Keys.E };
+        _openProjectItem = new ToolStripMenuItem("Open &Project...", null, async (_, _) => await OpenProjectAsync())
+        { ShortcutKeys = Keys.Control | Keys.Shift | Keys.O };
+        _saveProjectItem = new ToolStripMenuItem("Sa&ve Project", null, (_, _) => SaveProject())
         { ShortcutKeys = Keys.Control | Keys.S };
+        _saveProjectAsItem = new ToolStripMenuItem("Save Project &As...", null, (_, _) => SaveProjectAs())
+        { ShortcutKeys = Keys.Control | Keys.Shift | Keys.S };
 
         var fileMenu = new ToolStripMenuItem("&File");
         fileMenu.DropDownItems.Add(_openItem);
         fileMenu.DropDownItems.Add(_saveItem);
+        fileMenu.DropDownItems.Add(new ToolStripSeparator());
+        fileMenu.DropDownItems.Add(_openProjectItem);
+        fileMenu.DropDownItems.Add(_saveProjectItem);
+        fileMenu.DropDownItems.Add(_saveProjectAsItem);
         fileMenu.DropDownItems.Add(new ToolStripSeparator());
         fileMenu.DropDownItems.Add(new ToolStripMenuItem("&Close", null, (_, _) => Close()));
 
@@ -184,6 +199,7 @@ public class MainForm : Form
         {
             InsertClip(_thumbnails.Count, clip);
             _player.LoadClip(clip);
+            NoteListChange();
         }
         RefreshUi();
     }
@@ -208,6 +224,12 @@ public class MainForm : Form
         {
             if (clip.IsSpliced && !clip.IsSaved && !Confirm($"\"{clip.Name}\" hasn't been saved. Remove it anyway?")) return;
             RemoveClip(thumbnail);
+            NoteListChange();
+            RefreshUi();
+        };
+        thumbnail.Renamed += (_, _) =>
+        {
+            NoteListChange();
             RefreshUi();
         };
         _thumbnails.Insert(index, thumbnail);
@@ -299,6 +321,151 @@ public class MainForm : Form
         RefreshUi();
     }
 
+    /// <summary>
+    /// Notes that a clip was added, removed or renamed. Without a project that is no work to lose,
+    /// so just looking at a video doesn't lead to a question on closing.
+    /// </summary>
+    private void NoteListChange() => _unsavedEdits |= _projectPath != null;
+
+    /// <summary>Saves the project, asking for a name the first time. Returns false if it wasn't saved.</summary>
+    private bool SaveProject() => _projectPath == null ? SaveProjectAs() : SaveProjectTo(_projectPath);
+
+    private bool SaveProjectAs()
+    {
+        FinishRename();
+        string name = _projectPath != null ? Path.GetFileName(_projectPath)
+            : Path.ChangeExtension(_thumbnails.Count > 0 ? SuggestFileName(_thumbnails[0].Clip) : "Project", ProjectFile.Extension);
+        using var dlg = new SaveFileDialog
+        {
+            Title = "Save project",
+            Filter = ProjectFilter,
+            DefaultExt = ProjectFile.Extension,
+            FileName = name,
+            InitialDirectory = Path.GetDirectoryName(_projectPath) ?? "",
+        };
+        return dlg.ShowDialog(this) == DialogResult.OK && SaveProjectTo(dlg.FileName);
+    }
+
+    internal bool SaveProjectTo(string path)
+    {
+        FinishRename();
+        _player.Pause(); // settles on the exact position
+        var clips = _thumbnails.Select(t => t.Clip).ToList();
+        int playing = _player.Clip == null ? -1 : clips.IndexOf(_player.Clip);
+        try
+        {
+            ProjectFile.Save(path, clips, _ticked.Select(t => _thumbnails.IndexOf(t)).ToList(),
+                playing < 0 ? null : playing, _player.Position);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ShowError("The project could not be saved.", ex.Message);
+            return false;
+        }
+        _projectPath = Path.GetFullPath(path);
+        _unsavedEdits = false;
+        RefreshUi();
+        _status.Text = $"Project saved to {path}";
+        return true;
+    }
+
+    private async Task OpenProjectAsync()
+    {
+        if (!OfferToSave()) return;
+        using var dlg = new OpenFileDialog { Title = "Open a project", Filter = ProjectFilter };
+        if (dlg.ShowDialog(this) == DialogResult.OK) await OpenProjectFromAsync(dlg.FileName);
+    }
+
+    /// <summary>Replaces everything in the window with a project. If it can't be opened, nothing changes.</summary>
+    internal async Task OpenProjectFromAsync(string path)
+    {
+        if (_work != null || _opening) return;
+        _player.Pause();
+        _opening = true;
+        RefreshUi();
+        _status.Text = "Opening project...";
+        Project? project = null;
+        var paths = new Dictionary<string, string>();
+        try
+        {
+            project = ProjectFile.Read(path);
+            if (project.Clips.Count > MaxClips)
+                throw new InvalidDataException($"It has more than {MaxClips} videos.");
+            paths = await ProjectFile.FindVideosAsync(project, path, AskForVideo);
+        }
+        catch (OperationCanceledException) { project = null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            project = null;
+            if (!IsDisposed) ShowError($"Could not open {Path.GetFileName(path)}.", ex.Message);
+        }
+        _opening = false;
+        if (IsDisposed) return;
+        if (project != null) ShowProject(project, paths, Path.GetFullPath(path));
+        RefreshUi();
+    }
+
+    private void ShowProject(Project project, Dictionary<string, string> paths, string path)
+    {
+        foreach (var thumbnail in _thumbnails.ToList()) RemoveClip(thumbnail);
+
+        // A clip can only be shown if all of its videos were found. Positions in the file count every clip.
+        var shown = new ClipThumbnail?[project.Clips.Count];
+        for (int i = 0; i < shown.Length; i++)
+        {
+            if (!project.Clips[i].Segments.All(s => paths.ContainsKey(s.FilePath))) continue;
+            InsertClip(_thumbnails.Count, VideoClip.FromSaved(project.Clips[i], paths));
+            shown[i] = _thumbnails[^1];
+        }
+        _ticked.AddRange(project.Ticked.Select(i => shown[i]).OfType<ClipThumbnail>());
+        if (project.Playing is { } playing && shown[playing] is { } current)
+        {
+            _player.LoadClip(current.Clip);
+            _player.Seek(project.Position);
+        }
+
+        // If clips were left out, saving must not quietly replace the complete project.
+        bool complete = shown.All(t => t != null);
+        _projectPath = complete ? path : null;
+        _unsavedEdits = complete && paths.Any(p => p.Key != p.Value); // worth saving where the videos are now
+    }
+
+    /// <summary>Asks where a project's video has gone. Null means to open the project without it.</summary>
+    private string? AskForVideo(string path, string problem)
+    {
+        if (IsDisposed) throw new OperationCanceledException();
+        var answer = MessageBox.Show(this, $"This project uses a video that isn't available:\n\n{path}\n\n{problem}\n\n"
+            + "Do you want to look for it? Choose No to open the project without the clips that use it.",
+            AppName, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
+        if (answer == DialogResult.No) return null;
+        if (answer == DialogResult.Yes)
+        {
+            using var dlg = new OpenFileDialog { Title = $"Find {Path.GetFileName(path)}", Filter = VideoFilter, FileName = Path.GetFileName(path) };
+            if (dlg.ShowDialog(this) == DialogResult.OK) return dlg.FileName;
+        }
+        throw new OperationCanceledException();
+    }
+
+    /// <summary>Offers to save changes before they are lost. Returns false to stay as things are.</summary>
+    private bool OfferToSave()
+    {
+        FinishRename();
+        if (!_unsavedEdits || (_thumbnails.Count == 0 && _projectPath == null)) return true;
+        string name = _projectPath == null ? "this project" : $"\"{Path.GetFileNameWithoutExtension(_projectPath)}\"";
+        return MessageBox.Show(this, $"Do you want to save your changes to {name}?", AppName,
+            MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning) switch
+        {
+            DialogResult.Yes => SaveProject(),
+            DialogResult.No => true,
+            _ => false,
+        };
+    }
+
+    private void FinishRename()
+    {
+        foreach (var thumbnail in _thumbnails) thumbnail.EndRename(keep: true);
+    }
+
     private async Task SaveVideoAsync()
     {
         if (_player.Clip is not { } clip) return;
@@ -335,7 +502,8 @@ public class MainForm : Form
             await VideoSplicer.RenderAsync(clip, temp, progress, cancel);
             await Task.Run(() => File.Move(temp, path, overwrite: true));
             clip.IsSaved = true;
-            _unsavedEdits = false;
+            if (_projectPath == null) _unsavedEdits = false; // the video was all there was to keep
+            else _unsavedEdits = true; // the project notes which clips have been saved
             saved = true;
         });
         if (!IsDisposed && saved) _status.Text = $"Saved to {path}";
@@ -382,8 +550,7 @@ public class MainForm : Form
             _status.Text = "Stopping...";
             _work.Cancel();
         }
-        else if (_unsavedEdits && _thumbnails.Count > 0
-            && !Confirm("You have changed videos since you last saved. Close anyway?"))
+        else if (!OfferToSave())
         {
             e.Cancel = true;
         }
@@ -393,6 +560,10 @@ public class MainForm : Form
     {
         bool busy = _work != null || _opening;
         int count = _thumbnails.Count;
+        Text = _projectPath == null ? AppName
+            : $"{Path.GetFileNameWithoutExtension(_projectPath)}{(_unsavedEdits ? "*" : "")} - {AppName}";
+        _openProjectItem.Enabled = !busy;
+        _saveProjectItem.Enabled = _saveProjectAsItem.Enabled = !busy && (count > 0 || _projectPath != null);
         _openItem.Enabled = !busy && count < MaxClips;
         _saveItem.Enabled = !busy && _player.Clip != null;
         _textItem.Enabled = !busy && _player.Clip != null;
@@ -420,7 +591,7 @@ public class MainForm : Form
             {
                 0 => "Use File > Open Video to open a video.",
                 MaxClips => $"That's the most videos there is room for ({MaxClips}). Remove one to split or splice.",
-                _ when _ticked.Count == 2 => "Click Splice, or Splice & blur, to join the two ticked videos.",
+                _ when _ticked.Count == 2 => "Click Splice, or Splice && blur, to join the two ticked videos.",
                 _ when _ticked.Count == 1 => "Tick a second video to splice.",
                 _ when _player.Clip == null => "Click a video to play it, or tick two to splice.",
                 _ => "Pause where you want to cut and click Split, or tick two videos to splice.",
@@ -429,10 +600,10 @@ public class MainForm : Form
     }
 
     private bool Confirm(string question) =>
-        MessageBox.Show(this, question, Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
+        MessageBox.Show(this, question, AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
 
     private void ShowError(string summary, string detail) =>
-        MessageBox.Show(this, $"{summary}\n\n{detail}", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        MessageBox.Show(this, $"{summary}\n\n{detail}", AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
     /// <summary>Two pieces of film meeting at a slanted cut, which the blurred version softens.</summary>
     private static Bitmap DrawSpliceIcon(int size, bool blurred)

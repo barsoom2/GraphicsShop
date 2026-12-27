@@ -29,6 +29,12 @@ Open each video with **File → Open Video...**. Up to 8 appear as thumbnails, i
 - A saved splice uses the first video's frame size and rate (up to 3840 pixels on the longer side). Videos of a different shape are fitted inside that frame with black bars.
 - Which formats open depends on the codecs installed in Windows. MP4 (H.264) works on standard editions; some HEVC, MKV or older AVI files may need an extra codec.
 
+**Projects:** **File → Save Project** (**Ctrl+S**) keeps everything in the window as a `.gshop` file: all the clips with their names, order, cuts, splices, effects and titles, which are ticked, and what is in the player and where it is paused. **Save Project As...** saves it under another name, and **Open Project...** brings it back, replacing what is in the window.
+
+- A project refers to your video files; it doesn't contain them. To move or copy a project to another place or computer, take the videos along in the same arrangement of folders.
+- If a video can't be found, or has been replaced by a different one, you are asked where it is. You can also open the project without the clips that use it.
+- You are asked about unsaved changes before closing the app or opening another project.
+
 ## Bulk Resize
 
 **Bulk → Resize...** makes resized copies of every image in a folder.

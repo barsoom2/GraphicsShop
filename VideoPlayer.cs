@@ -122,7 +122,7 @@ public class VideoPlayer : UserControl
         Seek(position); // so that the frame on show is exactly the one a split would use
     }
 
-    private void Seek(TimeSpan position)
+    public void Seek(TimeSpan position)
     {
         if (Clip == null) return;
         position = TimeSpan.FromTicks(Math.Clamp(position.Ticks, 0, Clip.Duration.Ticks));

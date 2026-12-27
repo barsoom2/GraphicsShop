@@ -55,6 +55,19 @@ public sealed class VideoClip
         set => (_baseName, _from, _to) = (value, null, null);
     }
 
+    public SavedClip ToSaved() => new(_baseName, _from, _to, IsSaved, Segments.ToList(), Titles.ToList());
+
+    /// <summary>Recreates a clip from a project.</summary>
+    /// <param name="paths">Where each video file is now.</param>
+    public static VideoClip FromSaved(SavedClip saved, IReadOnlyDictionary<string, string> paths) =>
+        new(saved.Name, saved.Segments.Select(s => s with { FilePath = paths[s.FilePath] }).ToList())
+        {
+            _from = saved.From,
+            _to = saved.To,
+            IsSaved = saved.IsSaved,
+            Titles = saved.Titles,
+        };
+
     public bool IsSpliced => Segments.Count > 1;
 
     public (VideoClip First, VideoClip Second) SplitAt(TimeSpan time)

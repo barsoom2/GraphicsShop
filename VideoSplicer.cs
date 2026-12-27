@@ -11,7 +11,8 @@ public static class VideoSplicer
 
     public static async Task<VideoClip> OpenAsync(string path)
     {
-        var file = await StorageFile.GetFileFromPathAsync(Path.GetFullPath(path));
+        path = Path.GetFullPath(path);
+        var file = await StorageFile.GetFileFromPathAsync(path);
         var props = await file.Properties.GetVideoPropertiesAsync();
         var media = await MediaClip.CreateFromFileAsync(file);
         var picture = media.GetVideoEncodingProperties(); // already upright for clips with a stored rotation

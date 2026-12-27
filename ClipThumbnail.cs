@@ -21,6 +21,7 @@ public class ClipThumbnail : Control
     public VideoClip Clip { get; }
     public event EventHandler? RemoveRequested;
     public event EventHandler? TickClicked;
+    public event EventHandler? Renamed;
 
     public ClipThumbnail(VideoClip clip)
     {
@@ -128,7 +129,8 @@ public class ClipThumbnail : Control
         editor.SelectAll();
     }
 
-    private void EndRename(bool keep)
+    /// <summary>Finishes a rename, if one is under way.</summary>
+    public void EndRename(bool keep)
     {
         if (_editor is not { } editor) return;
         _editor = null; // removing the box makes it lose focus, which would end the rename again
@@ -138,6 +140,7 @@ public class ClipThumbnail : Control
         if (!keep || name.Length == 0 || name == Clip.Name) return;
         Clip.Name = name;
         ShowName();
+        Renamed?.Invoke(this, EventArgs.Empty);
     }
 
     private void ShowName()
